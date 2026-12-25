@@ -2,12 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createAiGatewayHandler } from '../supabase/functions/_shared/ai-gateway-handler.js'
+import { createMockProvider } from '../supabase/functions/_shared/ai-provider.js'
 
 const USER_A = '11111111-1111-4111-8111-111111111111'
 const USER_B = '22222222-2222-4222-8222-222222222222'
 
 function fixture(overrides = {}) {
-  const calls = { authenticated: [], loaded: [], limited: [], provider: 0 }
+  const calls = { authenticated: [], loaded: [], limited: [], provider: [] }
   const deps = {
     authenticate: async token => {
       calls.authenticated.push(token)
@@ -20,6 +21,12 @@ function fixture(overrides = {}) {
     consumeRateLimit: async (userId, limit, seconds) => {
       calls.limited.push([userId, limit, seconds])
       return true
+    },
+    provider: {
+      async generate(input) {
+        calls.provider.push(input)
+        return { text: 'Mock answer.' }
+      }
     },
     ...overrides
   }
@@ -34,7 +41,8 @@ function request(body, token = 'valid-a', headers = {}) {
   })
 }
 
-const financeContext = { modules: ['finance'], includeMemory: false }
+const message = [{ role: 'user', content: 'Help me plan my week.' }]
+const financeContext = { modules: ['finance'], includeMemory: false, messages: message }
 
 test('rejects requests without authentication before loading preferences', async () => {
   const { handler, calls } = fixture()
@@ -50,20 +58,20 @@ test('server preference lookup is scoped to authenticated User A, not a client s
   assert.deepEqual(calls.loaded, [])
   const allowed = await handler(request(financeContext))
   assert.equal(allowed.status, 200)
-  assert.deepEqual(calls.loaded, [USER_A])
+  assert.deepEqual(calls.loaded, [USER_A, USER_A])
   assert.notEqual(calls.loaded[0], USER_B)
 })
 
 test('denies a module absent from authoritative server preferences', async () => {
   const { handler } = fixture()
-  const response = await handler(request({ modules: ['schedule'], includeMemory: false }))
+  const response = await handler(request({ modules: ['schedule'], includeMemory: false, messages: message }))
   assert.equal(response.status, 403)
   assert.deepEqual(await response.json(), { error: 'module_access_denied' })
 })
 
 test('revoked server permission overrides any stale local client cache', async () => {
   const { handler, calls } = fixture({ loadAccess: async userId => { calls.loaded.push(userId); return { allowedModules: [], memoryAccessEnabled: false } } })
-  const response = await handler(request({ modules: ['finance'], includeMemory: false }))
+  const response = await handler(request(financeContext))
   assert.equal(response.status, 403)
   assert.deepEqual(calls.loaded, [USER_A])
 })
@@ -106,21 +114,130 @@ test('rate limiter failures deny the request', async () => {
   assert.equal(response.status, 503)
 })
 
-test('authorization response contains no personal context and makes no provider call', async () => {
+test('authorized request reaches provider with bounded chat and server-approved scopes only', async () => {
   const { handler, calls } = fixture()
   const response = await handler(request(financeContext))
   const body = await response.json()
   assert.equal(response.status, 200)
-  assert.deepEqual(body, { authorized: true, modules: ['finance'], memoryAccess: false })
-  assert.equal(Object.hasOwn(body, 'context'), false)
-  assert.equal(calls.provider, 0)
+  assert.deepEqual(body, { text: 'Mock answer.' })
+  assert.deepEqual(calls.provider[0], {
+    messages: message,
+    authorizedScopes: { modules: ['finance'], memory: false }
+  })
+  assert.equal(Object.hasOwn(calls.provider[0], 'context'), false)
 })
 
 test('AI Memory permission remains separate from module access', async () => {
   const { handler } = fixture({ loadAccess: async () => ({ allowedModules: ['finance'], memoryAccessEnabled: false }) })
-  const response = await handler(request({ modules: [], includeMemory: true }))
+  const response = await handler(request({ modules: [], includeMemory: true, messages: message }))
   assert.equal(response.status, 403)
   assert.deepEqual(await response.json(), { error: 'memory_access_denied' })
+})
+
+test('a permission revoked while provider work is pending causes the result to be discarded', async () => {
+  let allowed = true
+  let providerInput
+  let signalProviderStarted
+  const providerStarted = new Promise(resolve => { signalProviderStarted = resolve })
+  let releaseProvider
+  const providerRelease = new Promise(resolve => { releaseProvider = resolve })
+  const { handler } = fixture({
+    loadAccess: async () => ({ allowedModules: allowed ? ['finance'] : [], memoryAccessEnabled: allowed }),
+    provider: { async generate(input) { providerInput = input; signalProviderStarted(); await providerRelease; return { text: 'Should be discarded.' } } }
+  })
+  const responsePromise = handler(request(financeContext))
+  await providerStarted
+  allowed = false
+  releaseProvider()
+  const response = await responsePromise
+  assert.equal(response.status, 403)
+  assert.deepEqual(await response.json(), { error: 'module_access_denied' })
+  assert.deepEqual(providerInput.authorizedScopes, { modules: ['finance'], memory: false })
+})
+
+test('provider timeout aborts the provider request and returns a generic timeout', async () => {
+  let aborted = false
+  const { handler } = fixture({ providerTimeoutMs: 5, provider: { generate: (_input, { signal }) => new Promise(resolve => signal.addEventListener('abort', () => { aborted = true; resolve({ text: 'late response' }) })) } })
+  const response = await handler(request(financeContext))
+  assert.equal(response.status, 504)
+  assert.deepEqual(await response.json(), { error: 'provider_timeout' })
+  assert.equal(aborted, true)
+})
+
+test('provider errors do not expose provider error details', async () => {
+  const { handler } = fixture({ provider: { async generate() { throw new Error('secret prompt and API key') } } })
+  const response = await handler(request(financeContext))
+  assert.equal(response.status, 502)
+  assert.deepEqual(await response.json(), { error: 'provider_error' })
+})
+
+test('invalid message fields, long messages, and excessive history are rejected before authentication', async () => {
+  const { handler, calls } = fixture()
+  const unknown = await handler(request({ ...financeContext, messages: [{ role: 'user', content: 'Hello', system: true }] }))
+  const long = await handler(request({ ...financeContext, messages: [{ role: 'user', content: 'x'.repeat(3001) }] }))
+  const tooMany = await handler(request({ ...financeContext, messages: Array.from({ length: 13 }, () => ({ role: 'user', content: 'x' })) }))
+  assert.equal(unknown.status, 400)
+  assert.equal(long.status, 400)
+  assert.equal(tooMany.status, 400)
+  assert.equal(calls.authenticated.length, 0)
+})
+
+test('non-JSON payloads are rejected before authentication', async () => {
+  const { handler, calls } = fixture()
+  const response = await handler(new Request('http://localhost/functions/v1/ai-gateway', {
+    method: 'POST',
+    headers: { authorization: 'Bearer valid-a', 'content-type': 'text/plain' },
+    body: 'private content'
+  }))
+  assert.equal(response.status, 415)
+  assert.equal(calls.authenticated.length, 0)
+})
+
+test('module or Memory payloads supplied by a client are rejected and never reach provider', async () => {
+  const { handler, calls } = fixture()
+  const response = await handler(request({ ...financeContext, context: { schedule: ['private'] }, memory: ['private'] }))
+  assert.equal(response.status, 400)
+  assert.deepEqual(calls.provider, [])
+})
+
+test('Memory is not marked for provider dispatch when Memory access is disabled', async () => {
+  const { handler, calls } = fixture({ loadAccess: async () => ({ allowedModules: [], memoryAccessEnabled: false }) })
+  const response = await handler(request({ modules: [], includeMemory: true, messages: message }))
+  assert.equal(response.status, 403)
+  assert.deepEqual(calls.provider, [])
+})
+
+test('provider response is bounded and malformed provider output is rejected', async () => {
+  const { handler } = fixture({ provider: { async generate() { return { text: 'x'.repeat(12001) } } } })
+  const response = await handler(request(financeContext))
+  assert.equal(response.status, 502)
+  assert.deepEqual(await response.json(), { error: 'provider_invalid_response' })
+})
+
+test('mock provider is deterministic and performs no external request', async () => {
+  const mock = createMockProvider()
+  assert.deepEqual(await mock.generate({ messages: message }), {
+    text: 'Mock provider response. No external AI service was contacted.'
+  })
+})
+
+test('unconfigured provider fails closed without returning a mock success', async () => {
+  const { handler } = fixture({ provider: null })
+  const response = await handler(request(financeContext))
+  assert.equal(response.status, 503)
+  assert.deepEqual(await response.json(), { error: 'provider_unavailable' })
+})
+
+test('Edge Function selects only mock mode and contains no frontend provider key', async () => {
+  const edge = await readFile(new URL('../supabase/functions/ai-gateway/index.ts', import.meta.url), 'utf8')
+  const frontendFiles = await Promise.all([
+    readFile(new URL('../src/lib/ai-data.js', import.meta.url), 'utf8'),
+    readFile(new URL('../src/lib/ai-domain.js', import.meta.url), 'utf8')
+  ])
+  assert.match(edge, /providerMode === 'mock' \? createMockProvider\(\) : null/)
+  assert.doesNotMatch(edge, /VITE_[A-Z0-9_]*(?:AI|OPENAI|ANTHROPIC)[A-Z0-9_]*KEY/i)
+  assert.doesNotMatch(edge, /console\.(?:log|warn|error)\s*\(/i)
+  assert.ok(frontendFiles.every(source => !/VITE_[A-Z0-9_]*(?:AI|OPENAI|ANTHROPIC)[A-Z0-9_]*KEY/i.test(source)))
 })
 
 test('migration defines default-deny owner RLS and restricts rate-limit RPC to service role', async () => {

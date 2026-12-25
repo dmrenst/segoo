@@ -1,9 +1,11 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { createAiGatewayHandler } from '../_shared/ai-gateway-handler.js'
+import { createMockProvider } from '../_shared/ai-provider.js'
 
 const supabaseUrl = Deno.env.get('SUPABASE_URL')
 const anonKey = Deno.env.get('SUPABASE_ANON_KEY')
 const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+const providerMode = Deno.env.get('AI_PROVIDER_MODE')
 
 if (!supabaseUrl || !anonKey || !serviceRoleKey) {
   throw new Error('AI gateway server configuration is unavailable.')
@@ -15,6 +17,10 @@ const authClient = createClient(supabaseUrl, anonKey, {
 const adminClient = createClient(supabaseUrl, serviceRoleKey, {
   auth: { autoRefreshToken: false, persistSession: false }
 })
+
+// Only a no-cost mock can be selected in this phase. No real provider adapter,
+// API key, or external AI request is configured here.
+const provider = providerMode === 'mock' ? createMockProvider() : null
 
 const handle = createAiGatewayHandler({
   async authenticate(accessToken) {
@@ -43,7 +49,8 @@ const handle = createAiGatewayHandler({
     })
     if (error || typeof data !== 'boolean') throw error || new Error('Invalid rate limiter response.')
     return data
-  }
+  },
+  provider
 })
 
 Deno.serve(handle)
