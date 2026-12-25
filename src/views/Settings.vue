@@ -12,6 +12,7 @@ const automatic = ref(true)
 const overview = ref({ pending: 0, blocked: 0, conflicts: [], lastSync: null })
 const aiProfile = ref({ personality: 'normal', customInstructions: '', autoSaveMemory: true, memoryNoticeAcknowledged: false })
 const aiAccess = ref({ allowedModules: [], memoryAccessEnabled: false })
+const aiAccessVerified = ref(false)
 const chatSyncEnabled = ref(false)
 const memories = ref([])
 const memoryDraft = ref({ content: '', kind: 'preference' })
@@ -26,11 +27,18 @@ async function refresh() {
     const preferences = await getAiPreferences(auth.userId)
     aiProfile.value = preferences.profile
     aiAccess.value = preferences.access
+    aiAccessVerified.value = preferences.accessVerified
     chatSyncEnabled.value = preferences.chatSyncEnabled
     memories.value = await listAiMemory(auth.userId)
   } catch (cause) {
     error.value = cause.message
   }
+}
+
+async function reloadAiAccess() {
+  const preferences = await getAiPreferences(auth.userId)
+  aiAccess.value = preferences.access
+  aiAccessVerified.value = preferences.accessVerified
 }
 
 async function saveProfile() {
@@ -43,22 +51,22 @@ async function toggleModule(module, enabled) {
     ? [...new Set([...aiAccess.value.allowedModules, module])]
     : aiAccess.value.allowedModules.filter(item => item !== module)
   try { aiAccess.value = await saveAiAccess(auth.userId, { allowedModules }) }
-  catch (cause) { error.value = cause.message }
+  catch (cause) { error.value = cause.message; await reloadAiAccess() }
 }
 
 async function toggleMemoryAccess() {
   try { aiAccess.value = await saveAiAccess(auth.userId, { memoryAccessEnabled: aiAccess.value.memoryAccessEnabled }) }
-  catch (cause) { error.value = cause.message }
+  catch (cause) { error.value = cause.message; await reloadAiAccess() }
 }
 
 async function revokeAllModules() {
   try { aiAccess.value = await saveAiAccess(auth.userId, { allowedModules: [] }) }
-  catch (cause) { error.value = cause.message }
+  catch (cause) { error.value = cause.message; await reloadAiAccess() }
 }
 
 async function allowAllModules() {
-  try { aiAccess.value = await saveAiAccess(auth.userId, { allowedModules: ['*'] }) }
-  catch (cause) { error.value = cause.message }
+  try { aiAccess.value = await saveAiAccess(auth.userId, { allowedModules: [...AI_DATA_MODULES] }) }
+  catch (cause) { error.value = cause.message; await reloadAiAccess() }
 }
 
 async function toggleChatSync() {
@@ -182,16 +190,18 @@ onMounted(refresh)
   <section aria-labelledby="ai-settings-title" class="settings-section">
     <h2 id="ai-settings-title">Privasi AI</h2>
     <p>Secara default AI tidak dapat membaca data modul. Izin dapat dicabut kapan saja.</p>
+    <p class="muted">Mencabut izin hanya menghentikan akses AI; data dan riwayat pengguna tidak dihapus.</p>
+    <p v-if="!aiAccessVerified" role="status">Server izin belum dapat diverifikasi. Akses pribadi dianggap ditolak dan pengaturan izin dinonaktifkan sampai koneksi server tersedia.</p>
     <fieldset>
       <legend>Akses modul</legend>
       <label v-for="module in AI_DATA_MODULES" :key="module">
-        <input :checked="aiAccess.allowedModules.includes('*') || aiAccess.allowedModules.includes(module)" type="checkbox" :disabled="aiAccess.allowedModules.includes('*')" @change="toggleModule(module, $event.target.checked)">
+        <input :checked="aiAccess.allowedModules.includes('*') || aiAccess.allowedModules.includes(module)" type="checkbox" :disabled="!aiAccessVerified || aiAccess.allowedModules.includes('*')" @change="toggleModule(module, $event.target.checked)">
         {{ moduleLabels[module] }}
       </label>
-      <button class="link" @click="allowAllModules">Izinkan semua modul</button>
-      <button class="link" @click="revokeAllModules">Cabut semua izin modul</button>
+      <button class="link" :disabled="!aiAccessVerified" @click="allowAllModules">Izinkan semua modul</button>
+      <button class="link" :disabled="!aiAccessVerified" @click="revokeAllModules">Cabut semua izin modul</button>
     </fieldset>
-    <label><input v-model="aiAccess.memoryAccessEnabled" type="checkbox" @change="toggleMemoryAccess"> Izinkan AI membaca AI Memory</label>
+    <label><input v-model="aiAccess.memoryAccessEnabled" type="checkbox" :disabled="!aiAccessVerified" @change="toggleMemoryAccess"> Izinkan AI membaca AI Memory</label>
     <label><input v-model="aiProfile.autoSaveMemory" type="checkbox" @change="saveProfile"> Simpan AI Memory otomatis</label>
     <p class="muted">Auto-save menyimpan ringkasan relevan, bukan seluruh isi chat. Informasi credential dan nomor sensitif ditolak. Menonaktifkan auto-save tidak menghapus memory yang sudah ada.</p>
     <label for="ai-personality">Gaya AI</label>

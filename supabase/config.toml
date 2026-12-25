@@ -1,0 +1,4 @@
+project_id = "segoo"
+
+[functions.ai-gateway]
+verify_jwt = true

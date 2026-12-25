@@ -1,8 +1,9 @@
 import { openDb } from './db'
+import { supabase } from './supabase'
 import { recordKey } from './sync-contract'
 import { getAiChatSyncEnabled, saveLocalRecord } from './sync'
 import {
-  AI_ACCESS_ID, AI_ACCESS_MODULE, AI_CHAT_MODULES, AI_CONVERSATION_MODULE,
+  AI_CHAT_MODULES, AI_CONVERSATION_MODULE,
   AI_MEMORY_MODULE, AI_MESSAGE_MODULE, AI_PROFILE_ID, AI_PROFILE_MODULE,
   DEFAULT_AI_ACCESS, DEFAULT_AI_PROFILE, conversationDeletionTargets,
   validateAiAccess, validateAiProfile, validateConversation, validateMemoryItem,
@@ -10,6 +11,7 @@ import {
 } from './ai-domain'
 
 function id() { return crypto.randomUUID() }
+const accessFlights = new Map()
 
 async function rows(db, module) {
   return (await db.records.where('module').equals(module).toArray()).filter(row => !row.deleted)
@@ -21,14 +23,33 @@ async function saveChatRecord(userId, module, recordId, payload, deleted = false
 
 export async function getAiPreferences(userId) {
   const db = openDb(userId)
-  const [profileRow, accessRow, chatSyncEnabled] = await Promise.all([
+  const [profileRow, chatSyncEnabled] = await Promise.all([
     db.records.get(recordKey(AI_PROFILE_MODULE, AI_PROFILE_ID)),
-    db.records.get(recordKey(AI_ACCESS_MODULE, AI_ACCESS_ID)),
     getAiChatSyncEnabled(userId)
   ])
+  let access = { ...DEFAULT_AI_ACCESS }
+  let accessVerified = false
+  try {
+    if (!supabase) throw new Error('Supabase is not configured.')
+    const { data: identity, error: identityError } = await supabase.auth.getUser()
+    if (identityError || identity.user?.id !== userId) throw new Error('Server identity could not be verified.')
+    const { data, error } = await supabase.from('ai_access_preferences')
+      .select('allowed_modules,memory_access_enabled')
+      .eq('user_id', identity.user.id)
+      .maybeSingle()
+    if (error) throw error
+    access = data
+      ? { allowedModules: data.allowed_modules, memoryAccessEnabled: data.memory_access_enabled, updatedAt: data.updated_at }
+      : { ...DEFAULT_AI_ACCESS, updatedAt: null }
+    validateAiAccess(access)
+    accessVerified = true
+  } catch {
+    // A local cache never authorizes personal data when the server cannot be checked.
+  }
   return {
     profile: profileRow && !profileRow.deleted ? profileRow.payload : { ...DEFAULT_AI_PROFILE },
-    access: accessRow && !accessRow.deleted ? accessRow.payload : { ...DEFAULT_AI_ACCESS },
+    access,
+    accessVerified,
     chatSyncEnabled
   }
 }
@@ -42,11 +63,26 @@ export async function saveAiProfile(userId, changes) {
 }
 
 export async function saveAiAccess(userId, changes) {
-  const current = (await getAiPreferences(userId)).access
-  const access = { ...current, ...changes }
-  validateAiAccess(access)
-  await saveLocalRecord({ userId, module: AI_ACCESS_MODULE, recordId: AI_ACCESS_ID, payload: access })
-  return access
+  const previous = accessFlights.get(userId) || Promise.resolve()
+  const flight = previous.catch(() => {}).then(async () => {
+    const preferences = await getAiPreferences(userId)
+    if (!preferences.accessVerified || !supabase) throw new Error('Izin AI tidak dapat diubah sampai server terverifikasi.')
+    const access = { ...preferences.access, ...changes }
+    validateAiAccess(access)
+    const { data: identity, error: identityError } = await supabase.auth.getUser()
+    if (identityError || identity.user?.id !== userId) throw new Error('Server identity does not match this account.')
+    const { data, error } = await supabase.rpc('set_ai_access_preferences', {
+      p_expected_updated_at: preferences.access.updatedAt,
+      p_allowed_modules: access.allowedModules,
+      p_memory_access_enabled: access.memoryAccessEnabled
+    })
+    const row = Array.isArray(data) ? data[0] : data
+    if (error || !row) throw error || new Error('Server did not confirm the AI access update.')
+    return { allowedModules: row.allowed_modules, memoryAccessEnabled: row.memory_access_enabled, updatedAt: row.updated_at }
+  })
+  accessFlights.set(userId, flight)
+  try { return await flight }
+  finally { if (accessFlights.get(userId) === flight) accessFlights.delete(userId) }
 }
 
 export async function listAiConversations(userId) {
