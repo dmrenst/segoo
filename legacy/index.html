@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>JadwalKu</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"/>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@600;700;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet"/>
+<link rel="stylesheet" href="style.css"/>
+</head>
+<body>
+
+<!-- POPUP GANTI HARI -->
+<div id="popup-overlay" class="hidden">
+  <div class="popup-box">
+    <div class="popup-icon">
+      <i class="fa-solid fa-calendar-day" style="color: var(--green); filter: drop-shadow(0 2px 8px var(--g-glow));"></i>
+    </div>
+    
+    <h2>Hari baru nih!</h2>
+    <p>Mau bikin jadwal baru buat hari ini?</p>
+    
+    <div class="popup-buttons">
+      <button id="btn-new-day">
+        <i class="fa-solid fa-broom" style="margin-right: 6px;"></i>Yuk, bikin baru!
+      </button>
+      
+      <button id="btn-keep-old" class="btn-secondary">
+        <i class="fa-solid fa-arrow-right-play" style="margin-right: 6px;"></i>Lanjut yang kemarin
+      </button>
+    </div>
+    
+    <label class="suppress-label">
+      <input type="checkbox" id="suppress-checkbox"/>
+      <i class="fa-solid fa-eye-slash" style="font-size: 0.8rem; color: var(--text-mute);"></i>
+      Sembunyikan popup ini selama 3 hari
+    </label>
+  </div>
+</div>
+
+<!-- HEADER -->
+<header>
+  <div class="header-left">
+    <h1><span class="logo-dot"></span>JadwalKu</h1>
+    <p id="today-date"></p>
+  </div>
+  <div class="header-right">
+    <button class="theme-toggle-btn" id="theme-toggle" title="Toggle dark mode" aria-label="Toggle dark mode">
+      <i class="fa-solid fa-moon" id="theme-icon"></i>
+    </button>
+    <div class="streak-box">
+      <span class="streak-fire"><i class="fa-solid fa-fire"></i></span>
+      <div>
+        <p class="streak-label">Streak</p>
+        <p id="streak-count" class="streak-number">0</p>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- MAIN -->
+<main>
+  <div class="progress-container">
+    <div class="progress-header">
+      <span>Progress Hari Ini</span>
+      <span id="progress-text">0 / 0 selesai</span>
+    </div>
+    <div class="progress-bar-wrap">
+      <div id="progress-bar" class="progress-bar" style="width:0%"></div>
+    </div>
+  </div>
+
+  <div class="time-grid">
+
+    <!-- PAGI -->
+    <section class="time-card" data-period="pagi">
+      <div class="time-card-header">
+        <div class="time-info">
+          <span class="time-emoji"><i class="fa-solid fa-cloud-sun" style="color: var(--green);"></i></span>
+          <div><h2>Pagi</h2><small>00.00 – 11.59</small></div>
+        </div>
+        <span class="period-badge" id="badge-pagi">0/0</span>
+      </div>
+      <ul class="task-list" id="list-pagi"></ul>
+      <div class="add-task-form">
+        <input type="text" id="input-pagi" placeholder="Tambah kegiatan pagi..." maxlength="80"/>
+        <button onclick="addTask('pagi')">Tambah</button>
+      </div>
+    </section>
+
+    <!-- SIANG -->
+    <section class="time-card" data-period="siang">
+      <div class="time-card-header">
+        <div class="time-info">
+          <span class="time-emoji"><i class="fa-solid fa-sun" style="color: var(--green);"></i></span>
+          <div><h2>Siang</h2><small>12.00 – 14.59</small></div>
+        </div>
+        <span class="period-badge" id="badge-siang">0/0</span>
+      </div>
+      <ul class="task-list" id="list-siang"></ul>
+      <div class="add-task-form">
+        <input type="text" id="input-siang" placeholder="Tambah kegiatan siang..." maxlength="80"/>
+        <button onclick="addTask('siang')">Tambah</button>
+      </div>
+    </section>
+
+    <!-- SORE -->
+    <section class="time-card" data-period="sore">
+      <div class="time-card-header">
+        <div class="time-info">
+          <span class="time-emoji"><i class="fa-solid fa-cloud-moon" style="color: var(--green);"></i></span>
+          <div><h2>Sore</h2><small>15.00 – 17.59</small></div>
+        </div>
+        <span class="period-badge" id="badge-sore">0/0</span>
+      </div>
+      <ul class="task-list" id="list-sore"></ul>
+      <div class="add-task-form">
+        <input type="text" id="input-sore" placeholder="Tambah kegiatan sore..." maxlength="80"/>
+        <button onclick="addTask('sore')">Tambah</button>
+      </div>
+    </section>
+
+    <!-- MALAM -->
+    <section class="time-card" data-period="malam">
+      <div class="time-card-header">
+        <div class="time-info">
+          <span class="time-emoji"><i class="fa-solid fa-moon" style="color: var(--green);"></i></span>
+          <div><h2>Malam</h2><small>18.00 – 23.59</small></div>
+        </div>
+        <span class="period-badge" id="badge-malam">0/0</span>
+      </div>
+      <ul class="task-list" id="list-malam"></ul>
+      <div class="add-task-form">
+        <input type="text" id="input-malam" placeholder="Tambah kegiatan malam..." maxlength="80"/>
+        <button onclick="addTask('malam')">Tambah</button>
+      </div>
+    </section>
+
+  </div>
+</main>
+
+<div id="toast" class="toast hidden"></div>
+
+<!-- Script di paling bawah biar HTML sudah ke-load duluan -->
+<script src="script.js"></script>
+</body>
+</html>
