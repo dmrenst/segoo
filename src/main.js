@@ -5,13 +5,14 @@ import Login from './views/Login.vue'
 import Page from './views/Page.vue'
 import Settings from './views/Settings.vue'
 import DailySchedule from './views/DailySchedule.vue'
+import Finance from './views/Finance.vue'
 import { auth, initAuth } from './lib/auth'
 import './style.css'
 
 export const nav = [
   { path: '/', label: 'Home', phase: 3 },
   { path: '/schedule', label: 'Jadwal', component: DailySchedule, phase: 2 },
-  { path: '/pp', label: 'P/P', phase: 5 },
+  { path: '/pp', label: 'P/P', component: Finance, phase: 3 },
   { path: '/saving', label: 'Saving', phase: 6 },
   { path: '/ai', label: 'AI', phase: 8 },
   { path: '/settings', label: 'Settings', component: Settings }
