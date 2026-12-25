@@ -32,7 +32,10 @@
 - Blok yang belum selesai tetap pada tanggal dan statusnya. Menandai subtask selesai tidak mengubah status task induk.
 - Phase 3 memakai modul lokal tersinkron `finance_wallet`, `finance_category`, dan `finance_transaction`; saldo wallet dihitung dari saldo awal dan ledger, bukan disimpan sebagai angka terpisah.
 - Saldo awal wallet bukan pemasukan. Transfer antar-wallet disimpan sebagai satu transaksi ledger dan tidak dihitung sebagai pemasukan/pengeluaran pada laporan.
-- Nominal keuangan memakai Rupiah bulat. Perangkat memvalidasi saldo nonnegatif sebelum menyimpan transaksi. Jika transaksi sah dari beberapa perangkat offline bergabung dan membuat saldo negatif, semua record dipertahankan dan halaman P/P menampilkan rekonsiliasi; pengguna mengoreksi ledger secara eksplisit.
+- Nominal keuangan memakai Rupiah bulat. Perangkat memvalidasi saldo nonnegatif sebelum menyimpan transaksi. Jika transaksi sah dari beberapa perangkat offline bergabung dan membuat saldo negatif, semua record dipertahankan dan halaman P/P/Saving menampilkan rekonsiliasi; pengguna mengoreksi ledger secara eksplisit.
 - Kategori bawaan virtual dan dapat dikustomisasi per akun. Kategori yang dipakai diarsipkan agar riwayat tetap terbaca; yang tidak dipakai dapat dihapus tersinkron.
-- Total Saving belum tersedia sampai modul Saving dibuat pada fase berikutnya; saldo wallet tidak dilabeli sebagai simpanan.
+- Phase 4 memakai record `saving_goal`; alokasi/penarikan memakai satu record `finance_transaction` yang sama-sama dibaca P/P dan Saving. Sisi wallet dan tujuan dihitung dari record itu, sehingga transfer internal bukan income/expense dan tidak dihitung dua kali.
+- Saldo awal eksternal disimpan pada tujuan sebagai saldo awal, bukan income. Penambahan/penarikan eksternal setelahnya memakai ledger Saving. Tujuan dengan saldo atau riwayat hanya dapat diarsipkan; penghapusan dibatasi untuk tujuan kosong.
+- Validasi saldo P/P dan Saving untuk penulisan lokal berjalan di dalam transaksi Dexie yang juga mengantrekan record sync. Gabungan transaksi offline lintas perangkat yang menghasilkan saldo negatif tetap dipertahankan dan ditampilkan untuk rekonsiliasi.
+- Pengingat Saving hanya tampil di aplikasi berdasarkan jadwal sekali, mingguan, atau bulanan. Nominalnya saran; setiap alokasi tetap memerlukan tinjauan dan konfirmasi pengguna. Tidak ada notifikasi push.
 - Ikon dipotong dari PNG lembar identitas; ganti dengan SVG asli bila tersedia.

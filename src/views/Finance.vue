@@ -5,6 +5,7 @@ import {
   buildReport, calculateWalletBalances, filterTransactions, formatRupiah, periodRange, totalAvailableBalance
 } from '../lib/finance-domain'
 import { auth } from '../lib/auth'
+import { listSavingData } from '../lib/saving'
 
 function dateKey(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
@@ -42,6 +43,7 @@ function transactionFormValue(transaction = null, kind = 'expense') {
 const wallets = ref([])
 const categories = ref([])
 const transactions = ref([])
+const savingSummary = ref({ total: 0, internal: 0, external: 0 })
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
@@ -115,8 +117,8 @@ function walletName(id) {
 
 function transactionTitle(transaction) {
   if (transaction.kind === 'transfer') return `${walletName(transaction.sourceWalletId)} → ${walletName(transaction.targetWalletId)}`
-  if (transaction.kind === 'saving_contribution') return `${walletName(transaction.walletId)} → Saving`
-  if (transaction.kind === 'saving_withdrawal') return `Saving → ${walletName(transaction.walletId)}`
+  if (transaction.kind === 'saving_contribution') return `${transaction.savingGoalName || 'Saving'} · ${transaction.sourceType === 'external' ? 'dana eksternal' : walletName(transaction.walletId)}`
+  if (transaction.kind === 'saving_withdrawal') return `${transaction.savingGoalName || 'Saving'} · ${transaction.sourceType === 'external' ? 'penarikan eksternal' : `→ ${walletName(transaction.walletId)}`}`
   return categoryName(transaction.categoryId)
 }
 
@@ -128,7 +130,9 @@ function kindLabel(kind) {
 }
 
 function signedAmount(transaction) {
-  if (transaction.kind === 'expense' || transaction.kind === 'saving_contribution') return `−${formatRupiah(transaction.amount)}`
+  if (transaction.kind === 'saving_contribution') return `${transaction.sourceType === 'external' ? '+' : '−'}${formatRupiah(transaction.amount)}`
+  if (transaction.kind === 'saving_withdrawal') return `${transaction.sourceType === 'external' ? '−' : '+'}${formatRupiah(transaction.amount)}`
+  if (transaction.kind === 'expense') return `−${formatRupiah(transaction.amount)}`
   if (transaction.kind === 'transfer') return formatRupiah(transaction.amount)
   return `+${formatRupiah(transaction.amount)}`
 }
@@ -141,10 +145,11 @@ async function refresh() {
   if (!auth.userId) return
   error.value = ''
   try {
-    const data = await listFinanceData(auth.userId)
+    const [data, savingData] = await Promise.all([listFinanceData(auth.userId), listSavingData(auth.userId)])
     wallets.value = data.wallets.sort((a, b) => Number(a.archived) - Number(b.archived) || a.name.localeCompare(b.name, 'id'))
     categories.value = data.categories
     transactions.value = data.transactions
+    savingSummary.value = savingData.summary
   } catch (cause) { error.value = cause.message }
   finally { loading.value = false }
 }
@@ -282,8 +287,8 @@ onBeforeUnmount(() => window.removeEventListener('segoo:sync-complete', syncFini
       </div>
       <div class="summary-item savings-summary">
         <span>Total simpanan</span>
-        <strong>Belum tersedia</strong>
-        <small>Angka akan berasal dari modul Saving; tidak dicampur dengan saldo wallet.</small>
+        <strong>{{ formatRupiah(savingSummary.total) }}</strong>
+        <small>Internal {{ formatRupiah(savingSummary.internal) }} · eksternal {{ formatRupiah(savingSummary.external) }}. Terpisah dari saldo wallet.</small>
       </div>
       <div class="summary-item">
         <span>Pemasukan periode</span><strong>{{ formatRupiah(report.income) }}</strong>
@@ -357,7 +362,7 @@ onBeforeUnmount(() => window.removeEventListener('segoo:sync-complete', syncFini
       <header class="section-heading"><div><p class="eyebrow">Ledger</p><h2 id="transactions-heading">Riwayat transaksi</h2></div><span class="muted">{{ visibleTransactions.length }} transaksi</span></header>
       <div class="transaction-filters">
         <label class="search-field">Cari<input v-model="search" type="search" placeholder="Catatan, kategori, atau wallet"></label>
-        <label>Jenis<select v-model="filterKind"><option value="">Semua</option><option value="income">Pemasukan</option><option value="expense">Pengeluaran</option><option value="transfer">Transfer</option></select></label>
+        <label>Jenis<select v-model="filterKind"><option value="">Semua</option><option value="income">Pemasukan</option><option value="expense">Pengeluaran</option><option value="transfer">Transfer</option><option value="saving_contribution">Alokasi Saving</option><option value="saving_withdrawal">Penarikan Saving</option></select></label>
         <label>Kategori<select v-model="filterCategoryId"><option value="">Semua kategori</option><option v-for="category in categories" :key="category.id" :value="category.id">{{ category.name }}{{ category.archived ? ' (arsip)' : '' }}</option></select></label>
         <label>Wallet<select v-model="filterWalletId"><option value="">Semua wallet</option><option v-for="wallet in wallets" :key="wallet.id" :value="wallet.id">{{ wallet.name }}{{ wallet.archived ? ' (arsip)' : '' }}</option></select></label>
       </div>
@@ -366,7 +371,8 @@ onBeforeUnmount(() => window.removeEventListener('segoo:sync-complete', syncFini
         <article v-for="transaction in visibleTransactions" :key="transaction.id" class="transaction-row">
           <div><strong>{{ transactionTitle(transaction) }}</strong><p class="activity-meta">{{ kindLabel(transaction.kind) }} · {{ occurredLabel(transaction.occurredAt) }}<span v-if="transaction.note"> · {{ transaction.note }}</span></p></div>
           <strong :class="{ 'expense-value': ['expense', 'saving_contribution'].includes(transaction.kind), 'income-value': ['income', 'saving_withdrawal'].includes(transaction.kind) }">{{ signedAmount(transaction) }}</strong>
-          <div class="row-actions"><button type="button" class="quiet-button" @click="openTransactionForm(transaction)">Edit</button><button type="button" class="quiet-button danger-button" @click="removeTransaction(transaction)">Hapus</button></div>
+          <div v-if="!['saving_contribution', 'saving_withdrawal'].includes(transaction.kind)" class="row-actions"><button type="button" class="quiet-button" @click="openTransactionForm(transaction)">Edit</button><button type="button" class="quiet-button danger-button" @click="removeTransaction(transaction)">Hapus</button></div>
+          <small v-else class="muted">Kelola di Saving</small>
         </article>
       </div>
     </section>

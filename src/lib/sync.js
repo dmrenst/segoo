@@ -101,11 +101,13 @@ async function stageLocalRecord(db, { userId, module, recordId, payload, deleted
   return next
 }
 
-export async function saveLocalRecord({ userId, module, recordId, payload, deleted = false }) {
+export async function saveLocalRecord({ userId, module, recordId, payload, deleted = false, validateInTransaction = null }) {
   validateRecord(module, recordId, payload, deleted)
   const db = openDb(userId)
-  return db.transaction('rw', db.records, db.syncQueue, db.syncConflicts, async () =>
-    stageLocalRecord(db, { userId, module, recordId, payload, deleted }))
+  return db.transaction('rw', db.records, db.syncQueue, db.syncConflicts, async () => {
+    if (validateInTransaction) await validateInTransaction(db)
+    return stageLocalRecord(db, { userId, module, recordId, payload, deleted })
+  })
 }
 
 export async function updateLocalRecordAndClearSetting({ userId, module, recordId, settingKey, expectedSettingId, updatePayload }) {

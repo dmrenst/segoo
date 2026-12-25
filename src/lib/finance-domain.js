@@ -62,10 +62,13 @@ export function validateTransaction(transaction, { wallets = [], categories = []
   }
 
   if (transaction.kind === 'saving_contribution' || transaction.kind === 'saving_withdrawal') {
-    if (!transaction.walletId || !transaction.savingGoalId) {
-      throw new TypeError('Transfer Saving memerlukan wallet dan referensi goal Saving.')
+    const sourceType = transaction.sourceType || 'internal'
+    if (!transaction.savingGoalId || !['internal', 'external'].includes(sourceType)) {
+      throw new TypeError('Transfer Saving memerlukan tujuan dan sumber dana yang valid.')
     }
-    if (!wallets.some(item => item.id === transaction.walletId)) throw new TypeError('Wallet transfer tidak tersedia.')
+    if (sourceType === 'internal') {
+      if (!transaction.walletId || !wallets.some(item => item.id === transaction.walletId)) throw new TypeError('Wallet transfer tidak tersedia.')
+    } else if (transaction.walletId) throw new TypeError('Transaksi dari sumber eksternal tidak boleh mengubah saldo wallet.')
   }
   return true
 }
@@ -90,8 +93,8 @@ export function calculateWalletBalances(wallets, transactions) {
       change(transaction.sourceWalletId, -transaction.amount)
       change(transaction.targetWalletId, transaction.amount)
     }
-    if (transaction.kind === 'saving_contribution') change(transaction.walletId, -transaction.amount)
-    if (transaction.kind === 'saving_withdrawal') change(transaction.walletId, transaction.amount)
+    if (transaction.kind === 'saving_contribution' && transaction.sourceType !== 'external' && transaction.walletId) change(transaction.walletId, -transaction.amount)
+    if (transaction.kind === 'saving_withdrawal' && transaction.sourceType !== 'external' && transaction.walletId) change(transaction.walletId, transaction.amount)
   }
   return balances
 }

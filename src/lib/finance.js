@@ -14,6 +14,15 @@ function liveRows(rows) {
   return rows.filter(row => !row.deleted).map(row => ({ ...row.payload, id: row.recordId }))
 }
 
+async function financeState(db) {
+  const [walletRows, categoryRows, transactionRows] = await Promise.all([
+    db.records.where('module').equals(WALLET_MODULE).toArray(),
+    db.records.where('module').equals(CATEGORY_MODULE).toArray(),
+    db.records.where('module').equals(TRANSACTION_MODULE).toArray()
+  ])
+  return { wallets: liveRows(walletRows), categories: mergeCategories(categoryRows), transactions: liveRows(transactionRows) }
+}
+
 export async function listFinanceData(userId) {
   const db = openDb(userId)
   const [walletRows, categoryRows, transactionRows] = await Promise.all([
@@ -42,7 +51,14 @@ export async function saveWallet(userId, wallet) {
   validateWallet(value)
   const wallets = [...data.wallets.filter(item => item.id !== recordId), value]
   validateNonnegativeBalances(wallets, data.transactions)
-  await saveLocalRecord({ userId, module: WALLET_MODULE, recordId, payload: value })
+  await saveLocalRecord({
+    userId, module: WALLET_MODULE, recordId, payload: value,
+    validateInTransaction: async tx => {
+      const current = await financeState(tx)
+      const currentWallets = [...current.wallets.filter(item => item.id !== recordId), value]
+      validateNonnegativeBalances(currentWallets, current.transactions)
+    }
+  })
   return value
 }
 
@@ -90,9 +106,15 @@ function walletIds(transaction) {
 }
 
 export async function saveTransaction(userId, transaction) {
+  if (['saving_contribution', 'saving_withdrawal'].includes(transaction.kind)) {
+    throw new Error('Alokasi dan penarikan Saving harus dikelola dari modul Saving agar kedua saldonya tetap konsisten.')
+  }
   const data = await listFinanceData(userId)
   const recordId = transaction.id || id()
   const existing = data.transactions.find(item => item.id === recordId)
+  if (existing && ['saving_contribution', 'saving_withdrawal'].includes(existing.kind)) {
+    throw new Error('Transaksi Saving harus diedit dari modul Saving agar kedua saldonya tetap konsisten.')
+  }
   const value = {
     ...transaction,
     id: recordId,
@@ -116,15 +138,46 @@ export async function saveTransaction(userId, transaction) {
 
   const updatedTransactions = [...data.transactions.filter(item => item.id !== recordId), value]
   validateNonnegativeBalances(data.wallets, updatedTransactions)
-  await saveLocalRecord({ userId, module: TRANSACTION_MODULE, recordId, payload: value })
+  await saveLocalRecord({
+    userId, module: TRANSACTION_MODULE, recordId, payload: value,
+    validateInTransaction: async tx => {
+      const current = await financeState(tx)
+      const currentEntry = current.transactions.find(item => item.id === recordId)
+      if (currentEntry && ['saving_contribution', 'saving_withdrawal'].includes(currentEntry.kind)) throw new Error('Transaksi Saving harus diedit dari modul Saving.')
+      const previouslyUsedWallets = new Set(currentEntry ? walletIds(currentEntry) : [])
+      for (const walletId of walletIds(value)) {
+        const wallet = current.wallets.find(item => item.id === walletId)
+        if (wallet?.archived && !previouslyUsedWallets.has(walletId)) throw new Error('Wallet arsip tidak dapat dipakai untuk transaksi baru.')
+      }
+      validateTransaction(value, {
+        wallets: current.wallets,
+        categories: current.categories,
+        allowArchivedCategory: Boolean(currentEntry?.categoryId && currentEntry.categoryId === value.categoryId)
+      })
+      validateNonnegativeBalances(current.wallets, [...current.transactions.filter(item => item.id !== recordId), value])
+    }
+  })
   return value
 }
 
 export async function deleteTransaction(userId, transactionId) {
   const { wallets, transactions } = await listFinanceData(userId)
-  if (!transactions.some(item => item.id === transactionId)) throw new Error('Transaksi tidak ditemukan.')
+  const existing = transactions.find(item => item.id === transactionId)
+  if (!existing) throw new Error('Transaksi tidak ditemukan.')
+  if (['saving_contribution', 'saving_withdrawal'].includes(existing.kind)) {
+    throw new Error('Alokasi dan penarikan Saving harus dikelola dari modul Saving agar kedua saldonya tetap konsisten.')
+  }
   validateNonnegativeBalances(wallets, transactions.filter(item => item.id !== transactionId))
-  await saveLocalRecord({ userId, module: TRANSACTION_MODULE, recordId: transactionId, payload: null, deleted: true })
+  await saveLocalRecord({
+    userId, module: TRANSACTION_MODULE, recordId: transactionId, payload: null, deleted: true,
+    validateInTransaction: async tx => {
+      const current = await financeState(tx)
+      const entry = current.transactions.find(item => item.id === transactionId)
+      if (!entry) throw new Error('Transaksi tidak ditemukan.')
+      if (['saving_contribution', 'saving_withdrawal'].includes(entry.kind)) throw new Error('Alokasi dan penarikan Saving harus dikelola dari modul Saving.')
+      validateNonnegativeBalances(current.wallets, current.transactions.filter(item => item.id !== transactionId))
+    }
+  })
 }
 
 export function defaultCategoryNames() {
