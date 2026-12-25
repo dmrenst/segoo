@@ -134,3 +134,9 @@ test('migration defines default-deny owner RLS and restricts rate-limit RPC to s
   assert.match(sql, /revoke all on public\.ai_request_limits from public, anon, authenticated/i)
   assert.match(sql, /grant execute on function public\.consume_ai_request_limit\(uuid, integer, integer\) to service_role/i)
 })
+
+test('compare-and-set conflicts use an explicit HTTP 409 status and avoid transient retry SQLSTATE', async () => {
+  const sql = await readFile(new URL('../supabase/migrations/0004_ai_access_conflict_status.sql', import.meta.url), 'utf8')
+  assert.match(sql, /raise sqlstate 'PT409' using message = 'AI access preferences changed on another device'/i)
+  assert.doesNotMatch(sql, /errcode\s*=\s*'40001'/i)
+})
