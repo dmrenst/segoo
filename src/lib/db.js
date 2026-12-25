@@ -1,4 +1,5 @@
 import Dexie from 'dexie'
+import { databaseNameForUser } from './ai-domain'
 
 let db = null
 const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -8,7 +9,7 @@ export function openDb(userId) {
     throw new TypeError('A valid authenticated user ID is required to open local data.')
   }
 
-  const name = `segoo-${userId}`
+  const name = databaseNameForUser(userId)
   if (db?.name === name) return db
 
   closeDb()
@@ -33,6 +34,6 @@ export function closeDb() {
 }
 
 export function getOpenDb(userId) {
-  const expectedName = `segoo-${userId}`
+  const expectedName = databaseNameForUser(userId)
   return db?.name === expectedName ? db : null
 }

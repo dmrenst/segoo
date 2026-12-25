@@ -1,6 +1,7 @@
 import { supabase } from './supabase'
 import { getOpenDb, openDb } from './db'
 import { canPushRecord, incomingRecordAction, nextExpectedRevision, recordKey, validateRecord } from './sync-contract'
+import { AI_CHAT_MODULES, AI_CHAT_SYNC_SETTING, isAiChatModule, shouldQueueAiRecord } from './ai-domain'
 
 const flights = new Map()
 let lifecycle = null
@@ -101,13 +102,70 @@ async function stageLocalRecord(db, { userId, module, recordId, payload, deleted
   return next
 }
 
-export async function saveLocalRecord({ userId, module, recordId, payload, deleted = false, validateInTransaction = null }) {
+async function chatSyncIsEnabled(db) {
+  const setting = await db.settings.get(AI_CHAT_SYNC_SETTING)
+  return setting?.value === true
+}
+
+export async function saveLocalRecord({ userId, module, recordId, payload, deleted = false, validateInTransaction = null, queueSync = true }) {
   validateRecord(module, recordId, payload, deleted)
+  if (!queueSync && !isAiChatModule(module)) throw new TypeError('Local-only records are limited to AI chat modules.')
   const db = openDb(userId)
   return db.transaction('rw', db.records, db.syncQueue, db.syncConflicts, async () => {
     if (validateInTransaction) await validateInTransaction(db)
+    if (!queueSync) {
+      const key = recordKey(module, recordId)
+      const current = await db.records.get(key)
+      const localOnly = {
+        key, module, recordId, payload: deleted ? null : structuredClone(payload), deleted,
+        cloudRevision: current?.cloudRevision ?? 0,
+        updatedAt: new Date().toISOString(),
+        localOnly: true
+      }
+      await db.records.put(localOnly)
+      return localOnly
+    }
     return stageLocalRecord(db, { userId, module, recordId, payload, deleted })
   })
+}
+
+export async function getAiChatSyncEnabled(userId) {
+  return chatSyncIsEnabled(openDb(userId))
+}
+
+export async function setAiChatSyncEnabled(userId, enabled) {
+  const db = openDb(userId)
+  const next = Boolean(enabled)
+  if (!next) {
+    await db.settings.put({ key: AI_CHAT_SYNC_SETTING, value: false })
+    const flight = flights.get(userId)
+    if (flight) await flight.catch(() => {})
+    return { enabled: false, queued: 0, conflicts: 0 }
+  }
+
+  const rows = await db.records.where('module').anyOf(AI_CHAT_MODULES).toArray()
+  let queued = 0
+  let conflicts = 0
+  for (const row of rows.filter(item => item.localOnly)) {
+    try {
+      await saveLocalRecord({
+        userId,
+        module: row.module,
+        recordId: row.recordId,
+        payload: row.payload,
+        deleted: row.deleted,
+        queueSync: true
+      })
+      queued += 1
+    } catch (cause) {
+      if (/sync conflict/i.test(cause.message)) conflicts += 1
+      else throw cause
+    }
+  }
+  // Keep transport gated until every local-only record has a queued operation.
+  // Otherwise a concurrent pull could replace a local edit before it is protected.
+  await db.settings.put({ key: AI_CHAT_SYNC_SETTING, value: true })
+  return { enabled: true, queued, conflicts }
 }
 
 export async function updateLocalRecordAndClearSetting({ userId, module, recordId, settingKey, expectedSettingId, updatePayload }) {
@@ -146,6 +204,7 @@ async function pushPending(db) {
     // The pending list is a snapshot. Do not send descendants that were just
     // blocked after an earlier operation for this record conflicted.
     if (!canPushRecord(operation.module, operation.recordId, conflictedRecords)) continue
+    if (!shouldQueueAiRecord(operation.module, await chatSyncIsEnabled(db))) continue
     const { data, error } = await supabase.rpc('apply_sync_operation', toCloudArgs(operation))
     if (error) throw error
     if (!data || !['applied', 'replayed', 'conflict'].includes(data.status)) {
@@ -177,6 +236,7 @@ async function applyIncoming(db, row) {
   const remote = fromCloud(row)
   const key = remote.key
   const action = await db.transaction('rw', db.records, db.syncQueue, db.syncConflicts, db.settings, async () => {
+    if (isAiChatModule(remote.module) && !(await chatSyncIsEnabled(db))) return 'keep-local'
     const local = await db.records.get(key)
     const queue = await queueForRecord(db, remote.module, remote.recordId)
     const activeTimer = await db.settings.get('schedule-active-timer')
@@ -225,17 +285,19 @@ async function applyIncoming(db, row) {
 }
 
 async function pullCloud(db, userId) {
+  const chatSyncEnabled = await chatSyncIsEnabled(db)
   let offset = 0
   let applied = 0
   let conflicts = 0
   const pageSize = 500
   while (true) {
-    const { data, error } = await supabase.from('sync_records')
+    let query = supabase.from('sync_records')
       .select('module,record_id,revision,payload,deleted,updated_at')
       .eq('user_id', userId)
       .order('module', { ascending: true })
       .order('record_id', { ascending: true })
-      .range(offset, offset + pageSize - 1)
+    if (!chatSyncEnabled) query = query.neq('module', AI_CHAT_MODULES[0]).neq('module', AI_CHAT_MODULES[1])
+    const { data, error } = await query.range(offset, offset + pageSize - 1)
     if (error) throw error
     for (const row of data) {
       const result = await applyIncoming(db, row)
@@ -299,9 +361,13 @@ export async function getSyncOverview(userId) {
     db.syncConflicts.toArray(),
     db.syncMetadata.get('lastSync')
   ])
+  const chatSyncEnabled = await chatSyncIsEnabled(db)
+  const pausedChat = !chatSyncEnabled ? queue.filter(item => item.status === 'pending' && isAiChatModule(item.module)).length : 0
   return {
     automatic: automatic?.value ?? true,
-    pending: queue.filter(item => item.status === 'pending').length,
+    pending: queue.filter(item => item.status === 'pending').length - pausedChat,
+    pausedChat,
+    chatSyncEnabled,
     blocked: queue.filter(item => item.status === 'blocked').length,
     conflicts,
     lastSync
